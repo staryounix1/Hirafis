@@ -56,16 +56,26 @@ class SupabaseSessionManager(
         return refreshSessionIfNeeded(force = false)
     }
 
-    suspend fun signInWithGoogleIdToken(idToken: String): Result<SupabaseAuthState> {
+    suspend fun signInWithGoogleIdToken(idToken: String, nonce: String? = null): Result<SupabaseAuthState> {
         val api = SupabaseClientProvider.getApiServiceOrNull()
             ?: return Result.failure(IllegalStateException("يرجى إضافة SUPABASE_URL و SUPABASE_ANON_KEY في لوحة Secrets أولاً"))
         return try {
             val response = api.signInWithIdToken(
                 apiKey = SupabaseConfig.anonKey,
-                body = SupabaseIdTokenAuthRequest(provider = "google", idToken = idToken)
+                body = SupabaseIdTokenAuthRequest(
+                    provider = "google",
+                    idToken = idToken,
+                    nonce = nonce?.takeIf { it.isNotBlank() }
+                )
             )
             if (!response.isSuccessful) {
-                val msg = parseErrorMessage(response)
+                val raw = runCatching { response.errorBody()?.string() }.getOrNull().orEmpty()
+                val msg = parseErrorMessageFromRaw(response.code(), raw)
+                if (raw.contains("provider is not enabled", ignoreCase = true) ||
+                    raw.contains("unsupported_provider", ignoreCase = true)
+                ) {
+                    return Result.failure(IllegalStateException(msg))
+                }
                 if (response.code() in listOf(400, 401, 403, 422)) {
                     return Result.failure(GoogleIdTokenFallbackToBrowserException(msg))
                 }
@@ -97,39 +107,67 @@ class SupabaseSessionManager(
             return Result.failure(IllegalStateException(friendly))
         }
 
-        val accessToken = params["access_token"]?.takeIf { it.isNotBlank() }
-            ?: return Result.failure(IllegalStateException("لم يتم استلام رمز الجلسة من غوغل. تأكد من تفعيل مزود Google وإضافة hirafi://auth-callback في إعدادات Supabase."))
-        val refreshToken = params["refresh_token"]?.takeIf { it.isNotBlank() }
-        val expiresIn = params["expires_in"]?.toLongOrNull() ?: 3600L
-
         val api = SupabaseClientProvider.getApiServiceOrNull()
             ?: return Result.failure(IllegalStateException("يرجى إضافة SUPABASE_URL و SUPABASE_ANON_KEY في لوحة Secrets أولاً"))
 
-        return try {
-            val userRes = api.getAuthUser(
-                apiKey = SupabaseConfig.anonKey,
-                bearer = "Bearer $accessToken"
-            )
-            if (!userRes.isSuccessful) {
-                return Result.failure(IllegalStateException(parseErrorMessage(userRes)))
-            }
-            val user = userRes.body()
-                ?: return Result.failure(IllegalStateException("تعذر قراءة بيانات حساب غوغل من Supabase"))
-            persistAuthState(
-                SupabaseAuthResponse(
-                    accessToken = accessToken,
-                    refreshToken = refreshToken,
-                    expiresIn = expiresIn,
-                    tokenType = "bearer",
-                    user = user
+        val accessToken = params["access_token"]?.takeIf { it.isNotBlank() }
+        if (accessToken != null) {
+            val refreshToken = params["refresh_token"]?.takeIf { it.isNotBlank() }
+            val expiresIn = params["expires_in"]?.toLongOrNull() ?: 3600L
+
+            return try {
+                val userRes = api.getAuthUser(
+                    apiKey = SupabaseConfig.anonKey,
+                    bearer = "Bearer $accessToken"
                 )
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.e(TAG, "OAuth callback completion failed", e)
-            Result.failure(wrapAuthException(e))
+                if (!userRes.isSuccessful) {
+                    return Result.failure(IllegalStateException(parseErrorMessage(userRes)))
+                }
+                val user = userRes.body()
+                    ?: return Result.failure(IllegalStateException("تعذر قراءة بيانات حساب غوغل من Supabase"))
+                persistAuthState(
+                    SupabaseAuthResponse(
+                        accessToken = accessToken,
+                        refreshToken = refreshToken,
+                        expiresIn = expiresIn,
+                        tokenType = "bearer",
+                        user = user
+                    )
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "OAuth implicit callback completion failed", e)
+                Result.failure(wrapAuthException(e))
+            }
         }
+
+        val authCode = params["code"]?.takeIf { it.isNotBlank() }
+        if (authCode != null) {
+            val pkceVerifier = prefs.consumeOAuthPkceVerifier()
+                ?: return Result.failure(IllegalStateException("انتهت صلاحية جلسة التحقق مع غوغل، يرجى إعادة المحاولة"))
+            return try {
+                val tokenRes = api.exchangePkceCode(
+                    apiKey = SupabaseConfig.anonKey,
+                    body = SupabasePkceTokenRequest(
+                        authCode = authCode,
+                        codeVerifier = pkceVerifier
+                    )
+                )
+                handleAuthResponse(tokenRes)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "OAuth PKCE exchange failed", e)
+                Result.failure(wrapAuthException(e))
+            }
+        }
+
+        return Result.failure(
+            IllegalStateException(
+                "لم يتم استلام رمز الجلسة من غوغل. تأكد من تفعيل مزود Google وإضافة hirafi://auth-callback في إعدادات Supabase."
+            )
+        )
     }
 
     suspend fun signInWithEmail(email: String, password: String): Result<SupabaseAuthState> {
@@ -303,6 +341,10 @@ class SupabaseSessionManager(
 
     private fun parseErrorMessage(response: Response<*>): String {
         val raw = runCatching { response.errorBody()?.string() }.getOrNull().orEmpty()
+        return parseErrorMessageFromRaw(response.code(), raw)
+    }
+
+    private fun parseErrorMessageFromRaw(code: Int, raw: String): String {
         val parsed = runCatching {
             val json = JSONObject(raw)
             json.optString("error_description")
@@ -316,11 +358,13 @@ class SupabaseSessionManager(
             lowered.contains("user already registered") -> "هذا البريد الإلكتروني مسجل مسبقاً، اختر تسجيل الدخول"
             lowered.contains("email not confirmed") -> "يرجى تأكيد بريدك الإلكتروني أولاً قبل تسجيل الدخول"
             lowered.contains("rate limit") || lowered.contains("429") -> "تم تجاوز الحد المسموح من محاولات التسجيل أو إرسال البريد مؤقتاً (429). يرجى الانتظار قليلًا أو تسجيل الدخول مباشرة إذا كان حسابك مسجلاً."
-            lowered.contains("provider is not enabled") -> "تسجيل الدخول عبر غوغل غير مفعّل بعد في إعدادات Supabase Authentication"
-            lowered.contains("unacceptable audience") || lowered.contains("nonce") -> "إعداد معرّف غوغل (Client ID) غير متطابق في Supabase، جارٍ الاعتماد على المتصفح."
+            lowered.contains("provider is not enabled") || lowered.contains("unsupported_provider") ->
+                "تسجيل الدخول عبر غوغل غير مفعّل بعد في إعدادات Supabase Authentication"
+            lowered.contains("unacceptable audience") || lowered.contains("nonce") ->
+                "إعداد معرّف غوغل (Client ID) غير متطابق في Supabase، جارٍ الاعتماد على المتصفح."
             lowered.contains("password should be at least") -> "يجب أن تتكون كلمة المرور من 6 أحرف على الأقل"
-            parsed.isNotBlank() -> "$parsed (${response.code()})"
-            else -> "تعذر إتمام المصادقة (${response.code()})"
+            parsed.isNotBlank() -> "$parsed ($code)"
+            else -> "تعذر إتمام المصادقة ($code)"
         }
     }
 

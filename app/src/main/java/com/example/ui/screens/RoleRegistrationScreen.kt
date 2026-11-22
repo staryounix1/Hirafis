@@ -137,7 +137,8 @@ fun RoleRegistrationScreen(
         preferredDisplayName: String,
         city: String,
         role: UserRole,
-        specialtyId: String?
+        specialtyId: String?,
+        autoCreateIfMissing: Boolean
     ) -> Unit,
     onSwitchAccount: (() -> Unit)? = null,
     onShowError: (String) -> Unit
@@ -147,7 +148,7 @@ fun RoleRegistrationScreen(
     val credentialManager = remember(context) { CredentialManager.create(context) }
     val s = hirafiStrings()
 
-    var isSignUpMode by remember { mutableStateOf(true) }
+    var isSignUpMode by remember { mutableStateOf(false) }
     var selectedRole by remember { mutableStateOf(UserRole.CLIENT) }
     var selectedSpecialtyId by remember { mutableStateOf(initialSession.craftsmanSpecialtyId) }
     var fullName by remember(currentSupabaseUid) {
@@ -301,8 +302,25 @@ fun RoleRegistrationScreen(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
+                    val heroNote = when {
+                        !currentSupabaseUid.isNullOrBlank() -> when (s.language) {
+                            AppLanguage.ARABIC -> "تم التحقق من حسابك بنجاح! اختر نوع الحساب والمدينة لإتمام الدخول."
+                            AppLanguage.FRENCH -> "Compte vérifié ! Choisissez votre rôle et votre ville pour continuer."
+                            AppLanguage.ENGLISH -> "Account verified! Choose your role and city to continue."
+                        }
+                        isSignUpMode -> when (s.language) {
+                            AppLanguage.ARABIC -> "تنبيه: نوع الحساب (زبون أو حرفي) يُحفظ ويُقفل لكل حساب بأمان. يمكنك التسجيل بالبريد الإلكتروني أو عبر حساب غوغل."
+                            AppLanguage.FRENCH -> "Info : le rôle (Client ou Artisan) est enregistré de manière sécurisée pour chaque compte."
+                            AppLanguage.ENGLISH -> "Note: your account role (Client or Craftsman) is securely locked per account."
+                        }
+                        else -> when (s.language) {
+                            AppLanguage.ARABIC -> "أهلاً بعودتك! سجّل الدخول ببريدك الإلكتروني أو عبر حساب غوغل للوصول الفوري لحسابك."
+                            AppLanguage.FRENCH -> "Bon retour ! Connectez-vous avec votre e-mail ou Google pour accéder à votre espace."
+                            AppLanguage.ENGLISH -> "Welcome back! Sign in with your email or Google to access your account."
+                        }
+                    }
                     Text(
-                        text = "تنبيه: نوع الحساب (زبون أو حرفي) يُحفظ ويُقفل لكل حساب بأمان. يمكنك التسجيل بالبريد الإلكتروني أو عبر حساب غوغل.",
+                        text = heroNote,
                         color = StarAmber,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -394,35 +412,12 @@ fun RoleRegistrationScreen(
             }
         }
 
-        // Auth Mode Switcher: Create Account vs Sign In
+        // Auth Mode Switcher: Sign In (default) vs Create Account
         if (currentSupabaseUid.isNullOrBlank()) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Surface(
-                    color = if (isSignUpMode) WepeEmerald else Color.White,
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, if (isSignUpMode) WepeEmerald else WepeHairline),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .clickable {
-                            isSignUpMode = true
-                            onClearAuthMessage()
-                        }
-                        .testTag("auth_mode_signup")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            text = s.authSignUpTab,
-                            color = if (isSignUpMode) Color.White else MaterialTheme.colorScheme.onSurface,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 14.sp
-                        )
-                    }
-                }
                 Surface(
                     color = if (!isSignUpMode) WepeEmerald else Color.White,
                     shape = RoundedCornerShape(16.dp),
@@ -441,6 +436,29 @@ fun RoleRegistrationScreen(
                         Text(
                             text = s.authSignInTab,
                             color = if (!isSignUpMode) Color.White else MaterialTheme.colorScheme.onSurface,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 14.sp
+                        )
+                    }
+                }
+                Surface(
+                    color = if (isSignUpMode) WepeEmerald else Color.White,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, if (isSignUpMode) WepeEmerald else WepeHairline),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable {
+                            isSignUpMode = true
+                            onClearAuthMessage()
+                        }
+                        .testTag("auth_mode_signup")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = s.authSignUpTab,
+                            color = if (isSignUpMode) Color.White else MaterialTheme.colorScheme.onSurface,
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 14.sp
                         )
@@ -615,7 +633,8 @@ fun RoleRegistrationScreen(
                         fullName.trim(),
                         selectedCity,
                         selectedRole,
-                        chosenSpecialty
+                        chosenSpecialty,
+                        true
                     )
                 },
                 enabled = !isBusy,
@@ -671,7 +690,8 @@ fun RoleRegistrationScreen(
                                 fullName.trim(),
                                 selectedCity,
                                 selectedRole,
-                                chosenSpecialty
+                                chosenSpecialty,
+                                isSignUpMode
                             )
                         },
                         onAuthError = { msg ->
@@ -707,7 +727,15 @@ fun RoleRegistrationScreen(
                     GoogleLogoBadge(modifier = Modifier.size(22.dp))
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        text = if (isSignUpMode) "المتابعة كـ $roleLabel عبر غوغل" else "تسجيل الدخول عبر غوغل",
+                        text = if (isSignUpMode) {
+                            when (s.language) {
+                                AppLanguage.ARABIC -> "المتابعة كـ $roleLabel عبر غوغل"
+                                AppLanguage.FRENCH -> "Continuer en tant que $roleLabel avec Google"
+                                AppLanguage.ENGLISH -> "Continue as $roleLabel with Google"
+                            }
+                        } else {
+                            s.authGoogleButton
+                        },
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = 14.sp
                     )
@@ -930,6 +958,32 @@ fun RoleRegistrationScreen(
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = 15.sp
                             )
+                        }
+                    }
+
+                    if (!isSignUpMode) {
+                        Row(
+                            horizontalArrangement = Arrangement.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    isSignUpMode = true
+                                    onClearAuthMessage()
+                                },
+                                modifier = Modifier.testTag("switch_to_signup_link")
+                            ) {
+                                Text(
+                                    text = when (s.language) {
+                                        AppLanguage.ARABIC -> "ليس لديك حساب؟ أنشئ حساباً جديداً"
+                                        AppLanguage.FRENCH -> "Pas encore de compte ? Créer un compte"
+                                        AppLanguage.ENGLISH -> "Don't have an account? Create one"
+                                    },
+                                    color = WepeEmeraldDark,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp
+                                )
+                            }
                         }
                     }
                 }

@@ -330,37 +330,55 @@ class HirafiRepository(
 
     suspend fun completeGoogleSupabaseLogin(
         idToken: String,
+        nonce: String? = null,
         fallbackDisplayName: String,
         preferredDisplayName: String = "",
         fallbackEmail: String,
         city: String,
         preferredRole: UserRole,
-        preferredSpecialtyId: String?
-    ): Result<UserSession> {
+        preferredSpecialtyId: String?,
+        autoCreateIfMissing: Boolean = true
+    ): Result<UserSession?> {
         val manager = supabaseSessionManager
             ?: return Result.failure(IllegalStateException("تعذر تهيئة جلسة Supabase"))
         val authState = if (idToken.isNotBlank()) {
-            manager.signInWithGoogleIdToken(idToken).getOrElse { return Result.failure(it) }
+            manager.signInWithGoogleIdToken(idToken, nonce).getOrElse { return Result.failure(it) }
         } else {
             manager.authState.value
                 ?: return Result.failure(IllegalStateException("يرجى اختيار حساب غوغل أولاً"))
         }
 
+        val resolvedEmail = authState.email.ifBlank { fallbackEmail }.trim().lowercase()
         val resolvedName = preferredDisplayName.trim().takeIf { it.length >= 2 }
             ?: authState.displayName.trim().takeIf { it.length >= 2 }
             ?: fallbackDisplayName.trim().takeIf { it.length >= 2 }
-            ?: authState.email.substringBefore("@").trim().takeIf { it.length >= 2 }
+            ?: resolvedEmail.substringBefore("@").trim().takeIf { it.length >= 2 }
             ?: "مستخدم غوغل"
+
+        val restored = restoreExistingSupabaseProfileIfLocked(
+            uid = authState.uid,
+            fallbackEmail = resolvedEmail,
+            authProvider = "google"
+        ).getOrElse { return Result.failure(it) }
+        if (restored != null) {
+            return Result.success(restored)
+        }
+
+        val isAdminEmail = resolvedEmail.isNotBlank() &&
+            (supabaseUserRepo?.isEmailAuthorizedAdmin(resolvedEmail) == true)
+        if (!autoCreateIfMissing && !isAdminEmail) {
+            return Result.success(null)
+        }
 
         return applySyncedSupabaseProfile(
             authState = authState,
             displayName = resolvedName,
             fallbackEmail = fallbackEmail,
             city = city,
-            preferredRole = preferredRole,
+            preferredRole = if (isAdminEmail) UserRole.ADMIN else preferredRole,
             preferredSpecialtyId = preferredSpecialtyId,
             authProvider = "google"
-        )
+        ).map { it }
     }
 
     suspend fun completeGoogleOAuthCallback(uriString: String): Result<UserSession?> {
@@ -374,7 +392,28 @@ class HirafiRepository(
             fallbackEmail = authState.email,
             authProvider = "google"
         ).getOrElse { return Result.failure(it) }
-        return Result.success(restored)
+        if (restored != null) {
+            return Result.success(restored)
+        }
+        val resolvedEmail = authState.email.trim().lowercase()
+        val isAdminEmail = resolvedEmail.isNotBlank() &&
+            (supabaseUserRepo?.isEmailAuthorizedAdmin(resolvedEmail) == true)
+        if (isAdminEmail) {
+            val adminName = authState.displayName.trim().takeIf { it.length >= 2 }
+                ?: resolvedEmail.substringBefore("@").trim().takeIf { it.length >= 2 }
+                ?: "أدمين المنصة"
+            val adminSession = applySyncedSupabaseProfile(
+                authState = authState,
+                displayName = adminName,
+                fallbackEmail = resolvedEmail,
+                city = "الدار البيضاء",
+                preferredRole = UserRole.ADMIN,
+                preferredSpecialtyId = null,
+                authProvider = "google"
+            ).getOrElse { return Result.failure(it) }
+            return Result.success(adminSession)
+        }
+        return Result.success(null)
     }
 
     suspend fun signUpWithSupabaseEmailAccount(

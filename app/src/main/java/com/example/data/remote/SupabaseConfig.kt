@@ -23,9 +23,51 @@ object SupabaseConfig {
     val baseUrlWithSlash: String
         get() = if (rawUrl.endsWith("/")) rawUrl else "$rawUrl/"
 
-    fun googleAuthorizeUrl(): String {
+    fun googleAuthorizeUrl(codeChallenge: String? = null): String {
         val encodedRedirect = java.net.URLEncoder.encode(OAUTH_REDIRECT_URL, "UTF-8")
-        return "$rawUrl/auth/v1/authorize?provider=google&redirect_to=$encodedRedirect&prompt=select_account"
+        val base = "$rawUrl/auth/v1/authorize?provider=google&redirect_to=$encodedRedirect&prompt=select_account"
+        return if (!codeChallenge.isNullOrBlank()) {
+            val encodedChallenge = java.net.URLEncoder.encode(codeChallenge.trim(), "UTF-8")
+            "$base&code_challenge=$encodedChallenge&code_challenge_method=s256"
+        } else {
+            base
+        }
+    }
+
+    fun generatePkceVerifier(): String {
+        val bytes = ByteArray(48)
+        java.security.SecureRandom().nextBytes(bytes)
+        return base64UrlEncodeNoPadding(bytes)
+    }
+
+    fun generatePkceChallenge(verifier: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(verifier.toByteArray(Charsets.US_ASCII))
+        return base64UrlEncodeNoPadding(digest)
+    }
+
+    private fun base64UrlEncodeNoPadding(bytes: ByteArray): String {
+        val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+        val out = StringBuilder((bytes.size * 4 + 2) / 3)
+        var i = 0
+        while (i < bytes.size) {
+            val b0 = bytes[i].toInt() and 0xFF
+            val hasB1 = i + 1 < bytes.size
+            val hasB2 = i + 2 < bytes.size
+            val b1 = if (hasB1) bytes[i + 1].toInt() and 0xFF else 0
+            val b2 = if (hasB2) bytes[i + 2].toInt() and 0xFF else 0
+
+            out.append(alphabet[b0 ushr 2])
+            out.append(alphabet[((b0 and 0x03) shl 4) or (b1 ushr 4)])
+            if (hasB1) {
+                out.append(alphabet[((b1 and 0x0F) shl 2) or (b2 ushr 6)])
+            }
+            if (hasB2) {
+                out.append(alphabet[b2 and 0x3F])
+            }
+            i += 3
+        }
+        return out.toString()
     }
 
     fun publicMediaUrl(objectPath: String): String {

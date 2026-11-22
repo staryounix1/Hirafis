@@ -12,7 +12,14 @@ data class SupabaseAuthRequest(
 @JsonClass(generateAdapter = true)
 data class SupabaseIdTokenAuthRequest(
     val provider: String = "google",
-    @param:Json(name = "id_token") val idToken: String
+    @param:Json(name = "id_token") val idToken: String,
+    val nonce: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class SupabasePkceTokenRequest(
+    @param:Json(name = "auth_code") val authCode: String,
+    @param:Json(name = "code_verifier") val codeVerifier: String
 )
 
 @JsonClass(generateAdapter = true)

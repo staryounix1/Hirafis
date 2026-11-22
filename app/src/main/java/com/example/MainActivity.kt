@@ -158,6 +158,7 @@ class MainActivity : ComponentActivity() {
         val data = intent?.data ?: return
         if (data.scheme == "hirafi" && data.host == "auth-callback") {
             pendingOAuthCallbackUri.value = data.toString()
+            intent.data = null
         }
     }
 }
@@ -326,15 +327,17 @@ fun HirafiAppRoot(
                         onForgotPassword = { email ->
                             viewModel.sendPasswordReset(email)
                         },
-                        onGoogleAuthSuccess = { account, preferredDisplayName, city, role, specialtyId ->
+                        onGoogleAuthSuccess = { account, preferredDisplayName, city, role, specialtyId, autoCreateIfMissing ->
                             viewModel.completeGoogleSignIn(
                                 idToken = account.idToken,
+                                nonce = account.nonce,
                                 displayName = account.displayName,
                                 preferredDisplayName = preferredDisplayName,
                                 email = account.email,
                                 city = city,
                                 preferredRole = role,
                                 preferredSpecialtyId = specialtyId,
+                                autoCreateIfMissing = autoCreateIfMissing,
                                 onFallbackToBrowser = {
                                     if (!GoogleAuthHelper.launchBrowserGoogleOAuth(context)) {
                                         viewModel.showMessage("تعذر فتح متصفح غوغل على هذا الجهاز")

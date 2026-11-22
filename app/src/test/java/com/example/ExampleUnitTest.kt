@@ -709,6 +709,18 @@ class ExampleUnitTest {
     assertTrue(authorizeUrl.contains("provider=google"))
     assertTrue(authorizeUrl.contains("hirafi%3A%2F%2Fauth-callback"))
 
+    val verifier = SupabaseConfig.generatePkceVerifier()
+    val challenge = SupabaseConfig.generatePkceChallenge(verifier)
+    assertTrue(verifier.length >= 43)
+    assertTrue(challenge.isNotBlank() && !challenge.contains("="))
+    val pkceAuthorizeUrl = SupabaseConfig.googleAuthorizeUrl(challenge)
+    assertTrue(pkceAuthorizeUrl.contains("code_challenge="))
+    assertTrue(pkceAuthorizeUrl.contains("code_challenge_method=s256"))
+
+    val pkceUri = "hirafi://auth-callback?code=auth_code_xyz_123"
+    val pkceParams = SupabaseSessionManager.parseOAuthCallbackParams(pkceUri)
+    assertEquals("auth_code_xyz_123", pkceParams["code"])
+
     val fallbackEx = GoogleIdTokenFallbackToBrowserException("audience mismatch")
     assertNotNull(fallbackEx)
     assertEquals("audience mismatch", fallbackEx.message)

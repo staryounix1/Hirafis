@@ -1361,24 +1361,28 @@ class HirafiViewModel(
 
     fun completeGoogleSignIn(
         idToken: String,
+        nonce: String? = null,
         displayName: String,
         preferredDisplayName: String = "",
         email: String,
         city: String,
         preferredRole: UserRole,
         preferredSpecialtyId: String?,
+        autoCreateIfMissing: Boolean = true,
         onFallbackToBrowser: () -> Unit = {}
     ) {
         viewModelScope.launch {
             _authUiState.value = AuthUiState(isLoading = true)
             val result = repository.completeGoogleSupabaseLogin(
                 idToken = idToken,
+                nonce = nonce,
                 fallbackDisplayName = displayName,
                 preferredDisplayName = preferredDisplayName,
                 fallbackEmail = email,
                 city = city,
                 preferredRole = preferredRole,
-                preferredSpecialtyId = preferredSpecialtyId
+                preferredSpecialtyId = preferredSpecialtyId,
+                autoCreateIfMissing = autoCreateIfMissing
             )
             val err = result.exceptionOrNull()
             if (err is GoogleIdTokenFallbackToBrowserException && idToken.isNotBlank() && SupabaseConfig.isConfigured) {
@@ -1387,7 +1391,12 @@ class HirafiViewModel(
                 onFallbackToBrowser()
                 return@launch
             }
-            handleAuthResult(result, preferredRole)
+            if (result.isSuccess && result.getOrNull() == null) {
+                _authUiState.value = AuthUiState(isLoading = false)
+                showMessage("تم التحقق من حساب غوغل — اختر نوع الحساب والمدينة للتأكيد")
+                return@launch
+            }
+            handleAuthResult(result.map { it!! }, preferredRole)
         }
     }
 

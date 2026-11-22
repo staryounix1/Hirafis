@@ -289,6 +289,20 @@ class UserPreferencesDataStore(private val context: Context) {
         }
     }
 
+    fun saveOAuthPkceVerifier(verifier: String) {
+        context.getSharedPreferences(PKCE_PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_PKCE_VERIFIER, verifier)
+            .commit()
+    }
+
+    fun consumeOAuthPkceVerifier(): String? {
+        val sp = context.getSharedPreferences(PKCE_PREFS_NAME, Context.MODE_PRIVATE)
+        val value = sp.getString(KEY_PKCE_VERIFIER, null)
+        sp.edit().remove(KEY_PKCE_VERIFIER).commit()
+        return value?.takeIf { it.isNotBlank() }
+    }
+
     suspend fun logoutAccount() {
         context.dataStore.edit { prefs ->
             val savedLang = prefs[Keys.APP_LANGUAGE]
@@ -297,5 +311,14 @@ class UserPreferencesDataStore(private val context: Context) {
                 prefs[Keys.APP_LANGUAGE] = savedLang
             }
         }
+        context.getSharedPreferences(PKCE_PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .remove(KEY_PKCE_VERIFIER)
+            .commit()
+    }
+
+    companion object {
+        const val PKCE_PREFS_NAME = "hirafi_oauth_pkce"
+        const val KEY_PKCE_VERIFIER = "pkce_verifier"
     }
 }

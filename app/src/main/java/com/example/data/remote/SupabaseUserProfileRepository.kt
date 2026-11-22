@@ -64,7 +64,7 @@ class SupabaseUserProfileRepository(
                 return Result.failure(IllegalStateException("تعذر قراءة الملف الشخصي (${res.code()})"))
             }
             val existing = res.body()?.firstOrNull()
-            if (existing != null && (existing.roleLocked || existing.role == "craftsman" || existing.role == "admin")) {
+            if (existing != null) {
                 val effectiveEmail = existing.email.ifBlank { auth.email }.trim().lowercase()
                 if (existing.role != "admin" && isEmailAuthorizedAdmin(effectiveEmail, bearer)) {
                     api.patchProfile(
@@ -73,9 +73,11 @@ class SupabaseUserProfileRepository(
                         idFilter = "eq.${auth.uid}",
                         patch = SupabaseProfileUpdatePatchDto(role = "admin")
                     )
-                    return Result.success(existing.copy(role = "admin", email = effectiveEmail))
+                    return Result.success(existing.copy(role = "admin", roleLocked = true, email = effectiveEmail))
                 }
-                return Result.success(existing)
+                if (existing.roleLocked || existing.role == "craftsman" || existing.role == "admin") {
+                    return Result.success(existing)
+                }
             }
             Result.success(null)
         } catch (e: CancellationException) {

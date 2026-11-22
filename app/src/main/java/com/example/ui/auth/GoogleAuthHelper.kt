@@ -26,7 +26,8 @@ import kotlinx.coroutines.withContext
 data class GoogleAuthAccount(
     val idToken: String,
     val displayName: String,
-    val email: String
+    val email: String,
+    val nonce: String = ""
 )
 
 object GoogleAuthHelper {
@@ -71,13 +72,18 @@ object GoogleAuthHelper {
         }
 
         scope.launch {
-            // 1. Primary native flow: GetSignInWithGoogleOption (explicit Google Sign-In sheet)
-            val buttonOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+            val rawNonce = java.util.UUID.randomUUID().toString()
+            val hashedNonce = sha256Hex(rawNonce)
+
+            // 1. Primary native flow: GetSignInWithGoogleOption (explicit in-app Google Sign-In sheet)
+            val buttonOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId)
+                .setNonce(hashedNonce)
+                .build()
             val primaryRequest = GetCredentialRequest.Builder()
                 .addCredentialOption(buttonOption)
                 .build()
 
-            when (val primary = tryCredentialRequest(activity, credentialManager, primaryRequest)) {
+            when (val primary = tryCredentialRequest(activity, credentialManager, primaryRequest, rawNonce)) {
                 is CredentialAttempt.Success -> {
                     onAuthSuccess(primary.account)
                     return@launch
@@ -96,12 +102,13 @@ object GoogleAuthHelper {
                 .setFilterByAuthorizedAccounts(false)
                 .setServerClientId(clientId)
                 .setAutoSelectEnabled(false)
+                .setNonce(hashedNonce)
                 .build()
             val secondaryRequest = GetCredentialRequest.Builder()
                 .addCredentialOption(googleIdOption)
                 .build()
 
-            when (val secondary = tryCredentialRequest(activity, credentialManager, secondaryRequest)) {
+            when (val secondary = tryCredentialRequest(activity, credentialManager, secondaryRequest, rawNonce)) {
                 is CredentialAttempt.Success -> {
                     onAuthSuccess(secondary.account)
                     return@launch
@@ -125,8 +132,22 @@ object GoogleAuthHelper {
     fun launchBrowserGoogleOAuth(context: Context): Boolean {
         if (!SupabaseConfig.isConfigured) return false
         return runCatching {
-            val authUri = Uri.parse(SupabaseConfig.googleAuthorizeUrl())
+            val pkceVerifier = SupabaseConfig.generatePkceVerifier()
+            context.applicationContext
+                .getSharedPreferences(
+                    com.example.data.local.UserPreferencesDataStore.PKCE_PREFS_NAME,
+                    Context.MODE_PRIVATE
+                )
+                .edit()
+                .putString(
+                    com.example.data.local.UserPreferencesDataStore.KEY_PKCE_VERIFIER,
+                    pkceVerifier
+                )
+                .commit()
+            val pkceChallenge = SupabaseConfig.generatePkceChallenge(pkceVerifier)
+            val authUri = Uri.parse(SupabaseConfig.googleAuthorizeUrl(codeChallenge = pkceChallenge))
             val intent = Intent(Intent.ACTION_VIEW, authUri).apply {
+                addCategory(Intent.CATEGORY_BROWSABLE)
                 if (context.findActivity() == null) {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
@@ -144,10 +165,17 @@ object GoogleAuthHelper {
         data class Failed(val message: String) : CredentialAttempt
     }
 
+    private fun sha256Hex(raw: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(raw.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
     private suspend fun tryCredentialRequest(
         activity: Activity,
         credentialManager: CredentialManager,
-        request: GetCredentialRequest
+        request: GetCredentialRequest,
+        rawNonce: String
     ): CredentialAttempt {
         return try {
             val cred = credentialManager.getCredential(activity, request).credential
@@ -157,7 +185,8 @@ object GoogleAuthHelper {
                     GoogleAuthAccount(
                         idToken = tokenCred.idToken,
                         displayName = tokenCred.displayName.orEmpty(),
-                        email = tokenCred.id
+                        email = tokenCred.id,
+                        nonce = rawNonce
                     )
                 )
             } else {

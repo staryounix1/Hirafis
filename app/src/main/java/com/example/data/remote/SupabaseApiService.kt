@@ -32,6 +32,12 @@ interface SupabaseApiService {
         @Body body: SupabaseIdTokenAuthRequest
     ): Response<SupabaseAuthResponse>
 
+    @POST("auth/v1/token?grant_type=pkce")
+    suspend fun exchangePkceCode(
+        @Header("apikey") apiKey: String,
+        @Body body: SupabasePkceTokenRequest
+    ): Response<SupabaseAuthResponse>
+
     @POST("auth/v1/token?grant_type=refresh_token")
     suspend fun refreshSession(
         @Header("apikey") apiKey: String,
